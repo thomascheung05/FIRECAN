@@ -27,7 +27,7 @@
       <div class="panel-heading"><div><h1>Candian Forest Fire History</h1></div><button id="collapseFilters" class="icon-button" type="button" aria-label="Collapse filters">−</button></div>
       <form id="filterForm">
         <div class="filter-fields">
-          <details class="display-options"><summary>Display Detail</summary><label for="polygonTol">Polygon Tolerance <span class="unit">(m)</span><input id="polygonTol" type="number" min="0" step="any" value="50"></label><p class="hint">Lower values show more detail. Exports keep the original geometry.</p></details>
+          <details class="display-options"><summary>Display Detail</summary><label for="polygonTol">Polygon Tolerance <span class="unit">(m)</span><input id="polygonTol" type="number" min="0" step="any" value="50"></label><p class="hint">Lower values show more detail. Exports keep the original geometry.</p><label for="fireOpacity">Fire Opacity <span class="unit" id="fireOpacityValue">100%</span><input id="fireOpacity" type="range" min="0" max="100" step="5" value="100"></label></details>
           <fieldset>
             <legend>Province or territory</legend>
             <div id="provincecheckboxes" class="province-grid">

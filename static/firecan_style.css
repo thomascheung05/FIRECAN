@@ -39,10 +39,11 @@ legend { float: left; width: 100%; padding: 0; margin-bottom: 10px; font-size: 1
 fieldset > :not(legend) { clear: both; }
 label { display: block; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .unit { color: var(--muted); font-weight: 400; font-size: 11px; margin-left: 3px; }
-input:not([type="checkbox"]), select { display: block; width: 100%; margin-top: 5px; min-width: 0; border: 1px solid var(--line); background: #0a0a0a80; border-radius: 6px; color: #f5f5f5; padding: 9px 10px; font: inherit; font-size: 12px; }
+input:not([type="checkbox"]):not([type="range"]), select { display: block; width: 100%; margin-top: 5px; min-width: 0; border: 1px solid var(--line); background: #0a0a0a80; border-radius: 6px; color: #f5f5f5; padding: 9px 10px; font: inherit; font-size: 12px; }
 input::placeholder { color: #8a8a8a; opacity: 1; }
 input[type="file"] { padding: 6px; font-size: 11px; }
 input::file-selector-button { font: inherit; background: #3a1a1a; border: 0; border-radius: 4px; color: #f0f0f0; padding: 7px 8px; margin-right: 7px; cursor: pointer; }
+input[type="range"] { display: block; width: 100%; margin: 8px 0 0; accent-color: #b71c1c; cursor: pointer; }
 input[type="checkbox"] { accent-color: #b71c1c; width: 13px; height: 13px; margin: 0; }
 button { font: inherit; font-size: 12px; border-radius: 6px; border: 1px solid var(--line); color: #ececec; background: #2a2a2a; padding: 9px 12px; cursor: pointer; transition: background .12s ease; }
 button:hover { background: #3a3a3a; }

@@ -237,6 +237,18 @@ const FIRE_STYLE = { color: '#ffa552', weight: 1, fillColor: '#7a1410', fillOpac
 const MIN_FIRE_PX = 6;
 const fireDotRenderer = L.canvas({ padding: .5 });
 let refreshFireDots = null;
+let currentFireLayer = null;
+
+// Fire opacity slider (0-100%) scales the default fire style; 100% matches FIRE_STYLE.
+function fireOpacity() { return Number($('fireOpacity').value) / 100; }
+function applyFireOpacity() {
+  const scale = fireOpacity();
+  $('fireOpacityValue').textContent = `${Math.round(scale * 100)}%`;
+  if (!currentFireLayer) return;
+  currentFireLayer.polygons.setStyle({ opacity: scale, fillOpacity: FIRE_STYLE.fillOpacity * scale });
+  for (const { dot } of currentFireLayer.entries) dot.setStyle({ opacity: scale, fillOpacity: .9 * scale });
+}
+$('fireOpacity').addEventListener('input', applyFireOpacity);
 
 function buildFireLayer(fires) {
   const polygons = L.geoJSON(fires, {
@@ -261,7 +273,7 @@ function buildFireLayer(fires) {
       else if (!tiny && dots.hasLayer(dot)) dots.removeLayer(dot);
     }
   };
-  return { layer: L.layerGroup([polygons, dots]), refresh };
+  return { layer: L.layerGroup([polygons, dots]), refresh, polygons, dots, entries };
 }
 async function loadFilteredData(event) {
   if (event) event.preventDefault();
@@ -289,6 +301,8 @@ async function loadFilteredData(event) {
     resultsLayer = replacement;
     if (refreshFireDots) map.off('zoomend', refreshFireDots);
     refreshFireDots = fireLayer.refresh;
+    currentFireLayer = fireLayer;
+    applyFireOpacity();
     map.on('zoomend', refreshFireDots);
     refreshFireDots();
     if (boundaryLayer) boundaryLayer.bringToFront();
@@ -353,6 +367,8 @@ $('clearFilters').addEventListener('click', () => {
   resultsLayer = null;
   if (refreshFireDots) map.off('zoomend', refreshFireDots);
   refreshFireDots = null;
+  currentFireLayer = null;
+  applyFireOpacity();
   $('foundMessage').textContent = 'Set filters to explore fires.';
 });
 $('provincecheckboxes').addEventListener('change', event => {
