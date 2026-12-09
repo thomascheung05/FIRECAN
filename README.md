@@ -122,3 +122,31 @@ DOWNLOAD_FROM_GIT = False
 
 
   
+
+## Deploying to Google Cloud (Cloud Run)
+
+FIRECAN ships with a `Dockerfile` that runs the app under Gunicorn on Cloud Run. The fire and watershed data (~1.7 GB) is downloaded while the image is built and baked into it, so new instances start serving in seconds instead of re-downloading the data.
+
+Running locally is unchanged: `FIRECAN.sh` or `python app/firecan_main.py` still serve on http://127.0.0.1:5050.
+
+### One-time setup
+1. Install the [gcloud CLI](https://cloud.google.com/sdk/docs/install) and sign in: `gcloud auth login`
+2. Have a GCP project with billing enabled
+
+### Deploy
+From the repo root in PowerShell:
+```powershell
+.\deploy\deploy-gcp.ps1 -Project your-project-id
+```
+This enables the Cloud Run, Cloud Build and Artifact Registry APIs, builds the image in Cloud Build, and deploys a public `firecan` service in `northamerica-northeast1` (4 GiB RAM, 2 CPU, scales to zero). Pass `-Region` or `-Service` to change those. The command prints the service URL when it finishes.
+
+### Test the container locally (optional, needs Docker)
+```bash
+docker build -t firecan:local .
+docker run --rm -p 8080:8080 firecan:local
+```
+Then open http://localhost:8080.
+
+### Cloud Run limits to know about
+* Cloud Run caps a single HTTP response at 32 MiB, so GeoJSON/GPKG exports larger than that, which work locally (up to `MAX_SIZE_MB`), are likely to fail on Cloud Run. Narrow the filter or use CSV for big selections.
+* With `--min-instances 0` the first request after idle waits for a cold start (loading the fire data into memory). Set `--min-instances 1` to avoid that, at the cost of paying for an always-on instance.
