@@ -60,6 +60,7 @@ def prepare_fire_data():
 
 def start_fire_data_loading():
     # Called once per serving process: by __main__ for the dev server, by gunicorn.conf.py's post_fork hook for each Gunicorn worker
+    # (unless gunicorn.conf.py already loaded the data in the master before forking, see FIRECAN_LOAD_BEFORE_SERVING)
     threading.Thread(target=prepare_fire_data, daemon=True).start()
 
 
