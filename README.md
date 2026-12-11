@@ -140,6 +140,17 @@ From the repo root in PowerShell:
 ```
 This enables the Cloud Run, Cloud Build and Artifact Registry APIs, builds the image in Cloud Build, and deploys a public `firecan` service in `northamerica-northeast1` (4 GiB RAM, 2 CPU, scales to zero). Pass `-Region` or `-Service` to change those. The command prints the service URL when it finishes.
 
+### Automatic deploys from the `prod` branch
+Every push to `prod` deploys automatically through GitHub Actions (`.github/workflows/deploy.yml`): it builds the image, deploys it to Cloud Run, updates Firebase Hosting and checks the site answers. To release, open a pull request from `master` into `prod` and merge it. Progress and logs are in the repo's **Actions** tab; a failed deploy leaves the previous version running.
+
+GitHub signs in to Google with Workload Identity Federation, so there are no keys or secrets in the repo. Google only accepts this repository's `prod` branch, and only as the `github-deployer` service account, which can build and deploy FIRECAN and nothing else.
+
+To roll back, revert the change on `prod`, or point Cloud Run at an earlier revision:
+```powershell
+gcloud run revisions list --service firecan --region northamerica-northeast1
+gcloud run services update-traffic firecan --region northamerica-northeast1 --to-revisions REVISION_NAME=100
+```
+
 ### firecan.ca (Firebase Hosting)
 firecan.ca is served by Firebase Hosting, which forwards every request to the Cloud Run service (`firebase.json`). This is needed because Cloud Run's own custom-domain mapping isn't available in the Montreal region. Deploying a new image with `deploy-gcp.ps1` needs no Firebase step; only changes to `firebase.json` need:
 ```powershell

@@ -1,0 +1,48 @@
+# Deploys FIRECAN to Google Cloud Run (and Firebase Hosting for firecan.ca) on every push to the prod branch.
+#
+# Google trusts this repo's prod branch through Workload Identity Federation, so there are no keys or secrets here:
+# the provider in project firecan-tactico only accepts tokens for this repository (by ID) on refs/heads/prod,
+# and they can only act as the github-deployer service account.
+name: Deploy to Google Cloud
+
+on:
+  push:
+    branches: [prod]
+  workflow_dispatch:          # "Run workflow" button in the Actions tab (still only works for prod)
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false   # let a running deploy finish; the next one queues behind it
+
+permissions:
+  contents: read
+  id-token: write             # lets the job ask GitHub for the token Google checks
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/768349160771/locations/global/workloadIdentityPools/github/providers/firecan-prod
+          service_account: github-deployer@firecan-tactico.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and deploy to Cloud Run
+        shell: pwsh
+        run: ./deploy/deploy-gcp.ps1 -Project firecan-tactico -SkipSetup
+
+      - name: Deploy Firebase Hosting (firecan.ca)
+        run: npx --yes firebase-tools@15 deploy --only hosting --project firecan-tactico --non-interactive
+
+      - name: Check the live site
+        run: |
+          for url in https://firecan-768349160771.northamerica-northeast1.run.app https://firecan.ca; do
+            status=$(curl -s --max-time 60 "$url/data_status" || true)
+            echo "$url -> $status"
+          done
+          curl -sf --max-time 60 https://firecan-768349160771.northamerica-northeast1.run.app/data_status | grep -q '"ready"'
