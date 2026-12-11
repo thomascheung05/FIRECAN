@@ -1,0 +1,14 @@
+.git
+.gitignore
+**/__pycache__
+venv/
+.venv*/
+data/
+build/
+dist/
+tests/
+static/watershed_data.geojson
+static/img/screenshots/
+*.md
+FIRECAN.sh
+.DS_Store

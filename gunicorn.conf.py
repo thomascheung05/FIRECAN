@@ -1,13 +1,15 @@
 # Gunicorn settings for FIRECAN. Run from the repo root with:  gunicorn firecan_main:app
 # Any setting here can be overridden on the command line, e.g.  gunicorn -b 0.0.0.0:8000 -w 2 firecan_main:app
 from pathlib import Path
+import os
 import sys
 
 # The app logs with print(), flush each line so output shows up live and isn't duplicated into every forked worker
 sys.stdout.reconfigure(line_buffering=True)
 
 pythonpath = str(Path(__file__).resolve().parent / 'app')     # firecan_main imports firecan_fx as a top level module
-bind = '127.0.0.1:5050'
+# Defaults to the same local address as the dev server; the Docker image sets HOST=0.0.0.0 and Cloud Run sets PORT
+bind = f"{os.environ.get('HOST', '127.0.0.1')}:{os.environ.get('PORT', '5050')}"
 
 # Each worker keeps its own copy of the fire data in memory, so scale with threads first and add workers only if there's RAM for it
 workers = 1
