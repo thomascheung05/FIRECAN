@@ -141,6 +141,8 @@ From the repo root in PowerShell:
 This enables the Cloud Run, Cloud Build and Artifact Registry APIs, builds the image in Cloud Build, and deploys a public `firecan` service in `northamerica-northeast1` (4 GiB RAM, 2 CPU, scales to zero). Pass `-Region` or `-Service` to change those. The command prints the service URL when it finishes.
 
 ### Automatic deploys from the `prod` branch
+Full guide (releasing, rolling back, how it's set up, troubleshooting): [docs/DEPLOYING.md](docs/DEPLOYING.md).
+
 Every push to `prod` deploys automatically through GitHub Actions (`.github/workflows/deploy.yml`): it builds the image, deploys it to Cloud Run, updates Firebase Hosting and checks the site answers. To release, open a pull request from `master` into `prod` and merge it. Progress and logs are in the repo's **Actions** tab; a failed deploy leaves the previous version running.
 
 GitHub signs in to Google with Workload Identity Federation, so there are no keys or secrets in the repo. Google only accepts this repository's `prod` branch, and only as the `github-deployer` service account, which can build and deploy FIRECAN and nothing else.
