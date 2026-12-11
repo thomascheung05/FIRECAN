@@ -140,6 +140,13 @@ From the repo root in PowerShell:
 ```
 This enables the Cloud Run, Cloud Build and Artifact Registry APIs, builds the image in Cloud Build, and deploys a public `firecan` service in `northamerica-northeast1` (4 GiB RAM, 2 CPU, scales to zero). Pass `-Region` or `-Service` to change those. The command prints the service URL when it finishes.
 
+### firecan.ca (Firebase Hosting)
+firecan.ca is served by Firebase Hosting, which forwards every request to the Cloud Run service (`firebase.json`). This is needed because Cloud Run's own custom-domain mapping isn't available in the Montreal region. Deploying a new image with `deploy-gcp.ps1` needs no Firebase step; only changes to `firebase.json` need:
+```powershell
+firebase deploy --only hosting
+```
+Firebase Hosting allows at most 60 seconds per request, so slower requests that work on the `run.app` URL can time out on firecan.ca.
+
 ### Test the container locally (optional, needs Docker)
 ```bash
 docker build -t firecan:local .
