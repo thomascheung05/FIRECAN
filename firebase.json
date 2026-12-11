@@ -1,0 +1,15 @@
+{
+  "hosting": {
+    "public": "deploy/firebase-public",
+    "ignore": ["**/.*", "README.md"],
+    "rewrites": [
+      {
+        "source": "**",
+        "run": {
+          "serviceId": "firecan",
+          "region": "northamerica-northeast1"
+        }
+      }
+    ]
+  }
+}

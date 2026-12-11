@@ -140,6 +140,24 @@ From the repo root in PowerShell:
 ```
 This enables the Cloud Run, Cloud Build and Artifact Registry APIs, builds the image in Cloud Build, and deploys a public `firecan` service in `northamerica-northeast1` (4 GiB RAM, 2 CPU, scales to zero). Pass `-Region` or `-Service` to change those. The command prints the service URL when it finishes.
 
+### Automatic deploys from the `prod` branch
+Every push to `prod` deploys automatically through GitHub Actions (`.github/workflows/deploy.yml`): it builds the image, deploys it to Cloud Run, updates Firebase Hosting and checks the site answers. To release, open a pull request from `master` into `prod` and merge it. Progress and logs are in the repo's **Actions** tab; a failed deploy leaves the previous version running.
+
+GitHub signs in to Google with Workload Identity Federation, so there are no keys or secrets in the repo. Google only accepts this repository's `prod` branch, and only as the `github-deployer` service account, which can build and deploy FIRECAN and nothing else.
+
+To roll back, revert the change on `prod`, or point Cloud Run at an earlier revision:
+```powershell
+gcloud run revisions list --service firecan --region northamerica-northeast1
+gcloud run services update-traffic firecan --region northamerica-northeast1 --to-revisions REVISION_NAME=100
+```
+
+### firecan.ca (Firebase Hosting)
+firecan.ca is served by Firebase Hosting, which forwards every request to the Cloud Run service (`firebase.json`). This is needed because Cloud Run's own custom-domain mapping isn't available in the Montreal region. Deploying a new image with `deploy-gcp.ps1` needs no Firebase step; only changes to `firebase.json` need:
+```powershell
+firebase deploy --only hosting
+```
+Firebase Hosting allows at most 60 seconds per request, so slower requests that work on the `run.app` URL can time out on firecan.ca.
+
 ### Test the container locally (optional, needs Docker)
 ```bash
 docker build -t firecan:local .
@@ -149,4 +167,4 @@ Then open http://localhost:8080.
 
 ### Cloud Run limits to know about
 * Cloud Run caps a single HTTP response at 32 MiB, so GeoJSON/GPKG exports larger than that, which work locally (up to `MAX_SIZE_MB`), are likely to fail on Cloud Run. Narrow the filter or use CSV for big selections.
-* With `--min-instances 0` the first request after idle waits for a cold start (loading the fire data into memory). Set `--min-instances 1` to avoid that, at the cost of paying for an always-on instance.
+* With `--min-instances 0` the first request after idle waits for a cold start, about 6 seconds while the fire data loads into memory (the container loads it before accepting traffic, see `FIRECAN_LOAD_BEFORE_SERVING` in `gunicorn.conf.py`). Set `--min-instances 1` to avoid that, at the cost of paying for an always-on instance.
