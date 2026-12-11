@@ -156,4 +156,4 @@ Then open http://localhost:8080.
 
 ### Cloud Run limits to know about
 * Cloud Run caps a single HTTP response at 32 MiB, so GeoJSON/GPKG exports larger than that, which work locally (up to `MAX_SIZE_MB`), are likely to fail on Cloud Run. Narrow the filter or use CSV for big selections.
-* With `--min-instances 0` the first request after idle waits for a cold start (loading the fire data into memory). Set `--min-instances 1` to avoid that, at the cost of paying for an always-on instance.
+* With `--min-instances 0` the first request after idle waits for a cold start, about 6 seconds while the fire data loads into memory (the container loads it before accepting traffic, see `FIRECAN_LOAD_BEFORE_SERVING` in `gunicorn.conf.py`). Set `--min-instances 1` to avoid that, at the cost of paying for an always-on instance.

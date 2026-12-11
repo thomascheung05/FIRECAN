@@ -28,7 +28,9 @@ COPY --chown=firecan gunicorn.conf.py ./
 
 # Cloud Run sends traffic to $PORT (8080 by default); gunicorn.conf.py reads HOST and PORT.
 # HOME points somewhere writable for Gunicorn's control socket (the firecan user has no home directory)
+# FIRECAN_LOAD_BEFORE_SERVING makes Gunicorn load the fire data before it opens the port (see gunicorn.conf.py)
 ENV HOME=/tmp \
+    FIRECAN_LOAD_BEFORE_SERVING=1 \
     HOST=0.0.0.0 \
     PORT=8080
 EXPOSE 8080

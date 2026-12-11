@@ -21,7 +21,22 @@ timeout = 120                   # large exports read full detail geometry from d
 preload_app = True
 
 
+# FIRECAN_LOAD_BEFORE_SERVING=1 (set in the Docker image) loads the fire data in the master before Gunicorn starts listening.
+# On Cloud Run that matters: the instance gets full CPU until it opens its port, but almost none between requests after that,
+# so loading in the background once traffic is accepted can take minutes. Workers inherit the loaded data through the fork.
+LOAD_BEFORE_SERVING = os.environ.get('FIRECAN_LOAD_BEFORE_SERVING') == '1'
+
+
+def on_starting(server):
+    # Runs in the master after the app is preloaded and before any socket is opened
+    if LOAD_BEFORE_SERVING:
+        import firecan_main
+        firecan_main.prepare_fire_data()
+
+
 def post_fork(server, worker):
-    # Threads don't survive the fork, so each worker starts its own fire data loader (downloads are shared through a file lock)
+    # Threads don't survive the fork, so each worker starts its own fire data loader (downloads are shared through a file lock),
+    # unless the master already loaded the data before forking
     import firecan_main
-    firecan_main.start_fire_data_loading()
+    if firecan_main.fire_data_status["state"] != "ready":
+        firecan_main.start_fire_data_loading()
