@@ -14,12 +14,33 @@ import shutil
 import shapely
 import numpy as np
 import threading
+import tempfile
 import pyarrow as pa
 import pyarrow.parquet as pq
+import ctypes
+import ctypes.util
 try:
     import fcntl                                                                                # lets several Gunicorn workers share one download
 except ImportError:                                                                             # Windows, which only runs the dev server
     fcntl = None
+
+# pyarrow's default allocator (mimalloc) keeps memory it has freed instead of giving it back, which left ~1 GB reserved after loading
+# the fire data. The system allocator plus malloc_trim hands it back, so the app fits on small (2 GB) machines
+pa.set_memory_pool(pa.system_memory_pool())
+try:
+    _libc = ctypes.CDLL(ctypes.util.find_library('c'))
+    _malloc_trim = _libc.malloc_trim                                                            # glibc (Linux) only
+    # glibc raises its mmap threshold after big blocks are freed, after which large fire geometries go on the heap and fragment it
+    # (~1 GB of growth on big spatial queries). A fixed 128 KB threshold keeps large blocks in mmap, which is handed back on free
+    _libc.mallopt(-3, 128 * 1024)                                                               # -3 is M_MMAP_THRESHOLD
+except (OSError, AttributeError, TypeError):                                                    # macOS / Windows return freed memory on their own
+    _malloc_trim = None
+
+
+def release_memory():
+    # Returns memory freed after loading data or answering a big request to the OS, so it doesn't stay reserved by the process
+    if _malloc_trim is not None:
+        _malloc_trim(0)
 
 
 
@@ -41,6 +62,7 @@ FIRE_DISPLAY_GIT_URL = 'https://github.com/thomascheung05/FIRECAN/releases/downl
 FIRE_DISPLAY_DATA_PATH = PROCESSED_DATA_FOLDER_PATH / 'TotalFire_display50m.parquet'
 FIRE_DISPLAY_TOLERANCE_M = 50                                                                  # the in memory copy is simplified to this, matches the map's default display tolerance
 FIRE_ROW_GROUP_SIZE = 1000                                                                      # small row groups so reading a few fires' full geometry only reads a little of the file
+WKB_BATCH_BYTES = 32 * 1024 * 1024                                                              # full detail geometry is parsed at most about this much at a time
 BBOX_COLUMNS = ['bbox_minx', 'bbox_miny', 'bbox_maxx', 'bbox_maxy']                             # exact bounds of the full detail geometry, kept in the display copy
 COORD_DECIMALS = 5                                                                              # 5 decimal places in EPSG:4326 is ~1 m, plenty for fire/watershed boundaries
 
@@ -304,7 +326,9 @@ def fx_load_fire_display(display_path=FIRE_DISPLAY_DATA_PATH):
     #################### ######################################## ######################################## ######################################## ####################
     # Loads the simplified fire data that stays in memory, its index is each fire's row number in the full detail file
     #################### ######################################## ######################################## ######################################## ####################
-    return gpd.read_parquet(display_path)
+    gdf = gpd.read_parquet(display_path)
+    release_memory()
+    return gdf
 
 
 
@@ -315,23 +339,45 @@ def fx_read_fire_geometry(ids, full_path=TOTALFIRE_DATA_PATH):
     # Reads the full detail geometry for the given row numbers, only reading the row groups that hold them. Returns a GeoSeries indexed by ids
     #################### ######################################## ######################################## ######################################## ####################
     ids = np.asarray(ids, dtype=np.int64)
-    parquet = pq.ParquetFile(full_path)
-    geo = json.loads(parquet.schema_arrow.metadata[b'geo'])
-    crs = geo['columns'][geo['primary_column']].get('crs', 'OGC:CRS84')                        # GeoParquet leaves crs out when it is OGC:CRS84
-    if len(ids) == 0:
-        return gpd.GeoSeries([], index=ids, crs=crs)
+    crs = fx_fire_geometry_crs(full_path)
+    geometries = np.empty(len(ids), dtype=object)
+    for positions, chunk in fx_iter_fire_geometry(ids, full_path):
+        geometries[positions] = chunk
+    return gpd.GeoSeries(geometries, index=ids, crs=crs)
 
+
+def fx_fire_geometry_crs(full_path=TOTALFIRE_DATA_PATH):
+    geo = json.loads(pq.ParquetFile(full_path).schema_arrow.metadata[b'geo'])
+    return geo['columns'][geo['primary_column']].get('crs', 'OGC:CRS84')                        # GeoParquet leaves crs out when it is OGC:CRS84
+
+
+def fx_iter_fire_geometry(ids, full_path=TOTALFIRE_DATA_PATH):
+    #################### ######################################## ######################################## ######################################## ####################
+    # Reads the full detail geometry for the given row numbers one row group at a time, keeping only the requested fires from each, so memory
+    # peaks at about one group instead of every group the fires touch (which can be over a GB even for a small query).
+    # Yields (positions, geometries): positions index into ids, geometries is a numpy array of shapely geometries in the file's crs
+    #################### ######################################## ######################################## ######################################## ####################
+    ids = np.asarray(ids, dtype=np.int64)
+    if len(ids) == 0:
+        return
+    parquet = pq.ParquetFile(full_path)
+    column = json.loads(parquet.schema_arrow.metadata[b'geo'])['primary_column']
     group_starts = np.cumsum([0] + [parquet.metadata.row_group(i).num_rows for i in range(parquet.num_row_groups)])
     id_groups = np.searchsorted(group_starts, ids, side='right') - 1
-    groups = np.unique(id_groups)
-    table = parquet.read_row_groups(groups.tolist(), columns=[geo['primary_column']])
-    # position of each id inside the table made of only the groups that were read
-    group_offsets = np.cumsum([0] + [group_starts[g + 1] - group_starts[g] for g in groups[:-1]])
-    positions = group_offsets[np.searchsorted(groups, id_groups)] + ids - group_starts[id_groups]
-    wkb = table.column(0).combine_chunks()
-    if isinstance(wkb, pa.ExtensionArray):
-        wkb = wkb.storage
-    return gpd.GeoSeries(shapely.from_wkb(wkb.take(pa.array(positions)).to_numpy(zero_copy_only=False)), index=ids, crs=crs)
+    order = np.argsort(id_groups, kind='stable')                                                  # positions in ids, grouped by row group
+    groups, splits = np.unique(id_groups[order], return_index=True)
+    for group, positions in zip(groups, np.split(order, splits[1:])):
+        wkb = parquet.read_row_group(int(group), columns=[column]).column(0).combine_chunks()
+        if isinstance(wkb, pa.ExtensionArray):
+            wkb = wkb.storage
+        rows = ids[positions] - group_starts[group]
+        blobs = wkb.take(pa.array(rows)).to_numpy(zero_copy_only=False)
+        del wkb
+        # Some row groups hold over 100 MB of geometry, which is several times that once parsed (and again when reprojected), so big
+        # groups are handed out in batches of about WKB_BATCH_BYTES
+        batch = (np.cumsum([len(blob) for blob in blobs]) - 1) // WKB_BATCH_BYTES                # batch number of each fire, never decreasing
+        for part in np.split(np.arange(len(blobs)), np.flatnonzero(np.diff(batch)) + 1):
+            yield positions[part], shapely.from_wkb(blobs[part])
 
 
 
@@ -339,7 +385,8 @@ def fx_read_fire_geometry(ids, full_path=TOTALFIRE_DATA_PATH):
 
 def fx_with_full_geometry(gdf, full_path=TOTALFIRE_DATA_PATH):
     #################### ######################################## ######################################## ######################################## ####################
-    # Swaps the simplified geometry of filtered fires for their full detail geometry (for exports and fine display tolerances)
+    # Swaps the simplified geometry of filtered fires for their full detail geometry. Holds full detail for every fire, so the app's
+    # map view and exports use fx_geojson_pieces / fx_download_full_detail instead, which go one row group at a time
     #################### ######################################## ######################################## ######################################## ####################
     gdf = gdf.copy()
     gdf["geometry"] = fx_read_fire_geometry(gdf.index, full_path).to_crs(gdf.crs).values
@@ -347,6 +394,65 @@ def fx_with_full_geometry(gdf, full_path=TOTALFIRE_DATA_PATH):
 
 
 
+
+
+def fx_geojson_pieces(gdf, crs="EPSG:4326", simplify_tolerance=None, max_bytes=None, full_path=None, chunk_rows=5000):
+    #################### ######################################## ######################################## ######################################## ####################
+    # gdf as a GeoJSON FeatureCollection in crs, as a list of UTF-8 byte pieces (send them as is, joining would copy it all again).
+    # Built a chunk of fires at a time with GEOS's GeoJSON writer: GeoDataFrame.to_json first turns every coordinate into Python
+    # objects, which takes ~10x the size of the text and ran small machines out of memory on big queries.
+    # full_path: take the full detail geometry from that file, one row group at a time, instead of gdf's geometry.
+    # simplify_tolerance (in crs units) is applied per chunk after reprojecting. Returns None as soon as it grows past max_bytes
+    #################### ######################################## ######################################## ######################################## ####################
+    pieces = [b'{"type": "FeatureCollection", "features": [']
+    size = len(pieces[0])
+    for features in _geojson_feature_chunks(gdf, crs, simplify_tolerance, full_path, chunk_rows):
+        piece = (b"," if len(pieces) > 1 else b"") + features
+        pieces.append(piece)
+        size += len(piece)
+        if max_bytes is not None and size > max_bytes:
+            return None
+    pieces.append(b"]}")
+    return pieces
+
+
+def _geojson_feature_chunks(gdf, crs, simplify_tolerance=None, full_path=None, chunk_rows=5000):
+    # Yields gdf's features as comma separated GeoJSON text (UTF-8 bytes), a chunk of fires at a time, in the same form as GeoDataFrame.to_json
+    if full_path is None:
+        source_crs = gdf.crs
+        chunks = ((np.arange(start, min(start + chunk_rows, len(gdf))), gdf.geometry.values[start:start + chunk_rows])
+                  for start in range(0, len(gdf), chunk_rows))
+    else:
+        source_crs = fx_fire_geometry_crs(full_path)
+        chunks = fx_iter_fire_geometry(gdf.index, full_path)
+    properties = gdf.drop(columns=gdf.geometry.name)
+    properties = properties.astype(object).where(properties.notna(), None)                     # missing values as null, like to_json
+    for positions, geometries in chunks:
+        geometries = gpd.GeoSeries(geometries, crs=source_crs).to_crs(crs)
+        if simplify_tolerance is not None:
+            geometries = geometries.simplify(tolerance=simplify_tolerance, preserve_topology=True)
+        geometry_text = shapely.to_geojson(geometries.values)
+        records = properties.iloc[positions].to_dict("records")
+        features = ",".join(
+            f'{{"id": {json.dumps(str(index))}, "type": "Feature", "properties": {json.dumps(record)}, "geometry": {text or "null"}}}'
+            for index, record, text in zip(gdf.index[positions], records, geometry_text)
+        )
+        del geometries, geometry_text
+        yield features.encode("utf-8")
+
+
+def _matches_spatial(geometries, spatial):
+    # True for each geometry that passes every (shape, predicate) spatial filter
+    keep = np.ones(len(geometries), dtype=bool)
+    for shape_, predicate in spatial:
+        if predicate == "within":
+            keep &= geometries.within(shape_).to_numpy()
+        else:
+            # Query the spatial index to avoid comparing every fire to a complex boundary.
+            hits = np.zeros(len(geometries), dtype=bool)
+            hits[geometries.sindex.query(shape_, predicate="intersects")] = True
+            keep &= hits
+    return keep
 
 
 _fire_data_lock = threading.Lock()
@@ -615,18 +721,13 @@ def fx_filter_fires_data(
                 minx, miny, maxx, maxy = shape_.bounds
                 keep &= (bounds[:, 0] <= maxx) & (bounds[:, 2] >= minx) & (bounds[:, 1] <= maxy) & (bounds[:, 3] >= miny)
             filtered_gdf = filtered_gdf[keep]
-            exact = fx_read_fire_geometry(filtered_gdf.index, geometry_source).to_crs(fire_data.crs)
+            # test the exact geometry one row group at a time so full detail for every candidate fire never sits in memory at once
+            source_crs = fx_fire_geometry_crs(geometry_source)
+            keep = np.zeros(len(filtered_gdf), dtype=bool)
+            for positions, chunk in fx_iter_fire_geometry(filtered_gdf.index, geometry_source):
+                keep[positions] = _matches_spatial(gpd.GeoSeries(chunk, crs=source_crs).to_crs(fire_data.crs), spatial)
         else:
-            exact = filtered_gdf.geometry
-        keep = np.ones(len(filtered_gdf), dtype=bool)
-        for shape_, predicate in spatial:
-            if predicate == "within":
-                keep &= exact.within(shape_).to_numpy()
-            else:
-                # Query the spatial index to avoid comparing every fire to a complex boundary.
-                hits = np.zeros(len(exact), dtype=bool)
-                hits[exact.sindex.query(shape_, predicate="intersects")] = True
-                keep &= hits
+            keep = _matches_spatial(filtered_gdf.geometry, spatial)
         filtered_gdf = filtered_gdf[keep]
 
     filtered_gdf = filtered_gdf.drop(columns=BBOX_COLUMNS, errors="ignore")
@@ -639,35 +740,61 @@ def fx_filter_fires_data(
     }
 
 
-def fx_download_json(filtered_data, MAX_SIZE_MB):    
+def fx_download_full_detail(filtered_data, download_format, MAX_SIZE_MB, full_path=TOTALFIRE_DATA_PATH):
     #################### ######################################## ######################################## ######################################## ####################
-    # This function is to dowload the filtered data as a geojson 
-    #################### ######################################## ######################################## ######################################## #################### 
-                              
-    geojson_data = json.loads(filtered_data.to_json())     
-    
-
+    # GeoJSON / GPKG download with the original full detail fire boundaries. Fires are read and written one row group at a time into a
+    # temporary file on disk, so memory stays small however many fires are exported, then the file is sent and deleted
+    #################### ######################################## ######################################## ######################################## ####################
+    suffix, mimetype = {"json": (".geojson", "application/json"), "gpkg": (".gpkg", "application/geopackage+sqlite3")}[download_format]
     MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024
-    geojson_bytes = len(json.dumps(geojson_data).encode('utf-8'))
-    print(f'File size:{geojson_bytes/1000000}')
-    if geojson_bytes > MAX_SIZE_BYTES:
-        print(f'{geojson_bytes} is too big')
-        return {"error": f"Data too large to load ({geojson_bytes / 1024 / 1024:.2f} MB). Please re-fresh and narrow your filter."}, 413
+    export_dir = Path(tempfile.mkdtemp(prefix=".export-", dir=DATA_FOLDER_PATH))                 # on disk next to the data, /tmp can be RAM backed
+    export_path = export_dir / f"firecan_filtered_data{suffix}"
+    try:
+        source_crs = fx_fire_geometry_crs(full_path)
+        too_big = False
+        if download_format == "json":
+            # Written with GEOS's GeoJSON writer a chunk at a time, going through to_json / json.loads turned every coordinate into Python
+            # objects and used several hundred MB on big exports
+            with open(export_path, "wb") as out:
+                out.write(b'{"type": "FeatureCollection", "features": [')
+                first = True
+                for features in _geojson_feature_chunks(filtered_data, filtered_data.crs, full_path=full_path):
+                    out.write((b"" if first else b",") + features)
+                    first = False
+                    if out.tell() > MAX_SIZE_BYTES:
+                        too_big = True
+                        break
+                out.write(b"]}")
+        else:
+            if filtered_data.empty:
+                filtered_data.to_file(export_path, driver="GPKG")
+            mode = "w"
+            for positions, geometries in fx_iter_fire_geometry(filtered_data.index, full_path):
+                _with_chunk_geometry(filtered_data, positions, geometries, source_crs).to_file(export_path, driver="GPKG", mode=mode)
+                mode = "a"
+                if export_path.stat().st_size > MAX_SIZE_BYTES:
+                    too_big = True
+                    break
+        release_memory()
+
+        if too_big:
+            shutil.rmtree(export_dir, ignore_errors=True)
+            print(f"Export over {MAX_SIZE_MB} MB, stopped")
+            return {"error": f"Data too large to download (over {MAX_SIZE_MB} MB). Please re-fresh and narrow your filter."}, 413
+        print(f"{download_format} export size: {export_path.stat().st_size / 1024 / 1024:.2f} MB")
+        response = send_file(export_path, mimetype=mimetype, as_attachment=True, download_name=export_path.name)
+        response.call_on_close(lambda: shutil.rmtree(export_dir, ignore_errors=True))
+        return response
+    except BaseException:
+        shutil.rmtree(export_dir, ignore_errors=True)
+        raise
 
 
-    geojson_string = json.dumps(geojson_data) 
-    geojson_buffer = io.BytesIO(geojson_string.encode('utf-8'))   
-    geojson_buffer.seek(0)
-
-    return send_file(                                                                                       # Send the file back to the browser as an attachment
-
-        geojson_buffer,
-        
-        mimetype='application/json',                   
-        as_attachment=True,
-        download_name='firecan_filtered_data.geojson'                   
-
-    )
+def _with_chunk_geometry(filtered_data, positions, geometries, source_crs):
+    # The fires at positions with their full detail geometry, in filtered_data's crs
+    chunk = filtered_data.iloc[positions].copy()
+    chunk["geometry"] = gpd.GeoSeries(geometries, index=chunk.index, crs=source_crs).to_crs(filtered_data.crs).values
+    return chunk
 
 
 
@@ -692,37 +819,6 @@ def fx_download_csv(filtered_data):
 
 
 
-def fx_download_gpkg(filtered_data, MAX_SIZE_MB):
-    #################### ######################################## ######################################## ######################################## ####################
-    # gpkg download
-    #################### ######################################## ######################################## ######################################## #################### 
-     
-    
-    gpkg_buffer = io.BytesIO()  
-
-    filtered_data.to_file(gpkg_buffer, driver="GPKG")
-
-    gpkg_buffer.seek(0) 
-
-
-
-    MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024
-    gpkg_size = gpkg_buffer.getbuffer().nbytes
-    print(f"GPKG size: {gpkg_size / 1024 / 1024:.2f} MB")
-
-    if gpkg_size > MAX_SIZE_BYTES:
-        print(f"{gpkg_size} bytes is too big")
-        return {
-            "error": f"Data too large to load ({gpkg_size / 1024 / 1024:.2f} MB). Please re-fresh and narrow your filter."
-        }, 413
-    
-
-    return send_file(
-        gpkg_buffer,
-        mimetype='application/geopackage+sqlite3',
-        as_attachment=True,
-        download_name='firecan_filtered_data.gpkg'
-    )
 
 
 

@@ -1,4 +1,4 @@
-MAX_SIZE_MB = 200
+MAX_SIZE_MB = 50               # largest map response or export, peak memory per heavy request grows with this (200 ran a 2 GB VM out of memory)
 LOCAL_PORT = 5050
 DOWNLOAD_FROM_GIT = True       # True: try the prebuilt data on Git first (falls back to the source if that fails). False: always download and process from the source
 
@@ -6,14 +6,15 @@ DOWNLOAD_FROM_GIT = True       # True: try the prebuilt data on Git first (falls
 from firecan_fx import (
     download_processed_data, fx_process_watershed_data,
     create_processeddata_folder, convert_m_4326deg, timenow, create_data_folder,
-    fx_filter_fires_data, fx_get_fire_data, fx_download_json, fx_download_csv, fx_download_gpkg,
+    fx_filter_fires_data, fx_get_fire_data, fx_download_full_detail, fx_download_csv,
     filter_number, parse_polygon_geojson, POLYGON_MAX_BYTES, TOTALFIRE_DATA_PATH, FIRE_DISPLAY_TOLERANCE_M,
-    fx_fire_files_ready, fx_load_fire_display, fx_with_full_geometry,
+    fx_fire_files_ready, fx_load_fire_display, fx_geojson_pieces, release_memory,
 )
-from flask import Flask, request, jsonify # type: ignore
+from flask import Flask, Response, request, jsonify # type: ignore
 import json
 import geopandas as gpd
 import webbrowser
+import shutil
 import threading
 from pathlib import Path
 import requests
@@ -36,6 +37,8 @@ print('..',timenow(),'Starting watershed data pre-loading') # This section here 
 
 create_data_folder()
 create_processeddata_folder()
+for stale_export in DATA_FOLDER_PATH.glob('.export-*'):                                     # temporary export folders left by a crash or forced stop
+    shutil.rmtree(stale_export, ignore_errors=True)
 
 # Fire data is downloaded/processed in the background when the app starts (see prepare_fire_data) so the page can open and show progress meanwhile
 # Only the simplified copy of the fires is kept in memory, full detail geometry is read from disk for just the fires that need it
@@ -126,8 +129,18 @@ def validate_polygon():
         return jsonify(error=str(exc) if not isinstance(exc, BadRequest) else "Could not read the JSON request."), 400
 
 
+# Each fire query can briefly use a few hundred MB, so only a couple run at once, the rest wait their turn (keeps the app inside ~2 GB of RAM)
+MAX_CONCURRENT_QUERIES = 1
+query_slots = threading.BoundedSemaphore(MAX_CONCURRENT_QUERIES)
+
+
 @app.route('/fx_main', methods=['GET', 'POST'])
 def fx_main():
+    with query_slots:
+        return run_fire_query()
+
+
+def run_fire_query():
     try:
         if request.method == "POST":
             if not request.is_json:
@@ -167,32 +180,39 @@ def fx_main():
     if download:
         if download_format == "csv":
             return fx_download_csv(filtered_data)            # no geometry in the CSV, no need to read it
-        filtered_data = fx_with_full_geometry(filtered_data, TOTALFIRE_DATA_PATH)    # exports keep the original fire boundaries
-        if download_format == "json":
-            return fx_download_json(filtered_data, MAX_SIZE_MB)
-        return fx_download_gpkg(filtered_data, MAX_SIZE_MB)
+        return fx_download_full_detail(filtered_data, download_format, MAX_SIZE_MB, TOTALFIRE_DATA_PATH)    # exports keep the original fire boundaries
 
     # Display simplification must never change the shared dataset or exports.
-    if tolerance < FIRE_DISPLAY_TOLERANCE_M:
-        filtered_data = fx_with_full_geometry(filtered_data, TOTALFIRE_DATA_PATH)    # finer than the in memory copy, start from full detail
-    display_data = filtered_data.to_crs("EPSG:4326").copy()
-    if tolerance != FIRE_DISPLAY_TOLERANCE_M:
-        display_data["geometry"] = display_data.geometry.simplify(
-            tolerance=convert_m_4326deg(tolerance, 45), preserve_topology=True,
-        )
+    max_bytes = MAX_SIZE_MB * 1024 * 1024
+    too_large = f"Data too large to load (over {MAX_SIZE_MB} MB). Narrow your filters or increase display tolerance."
+    simplify_deg = convert_m_4326deg(tolerance, 45) if tolerance != FIRE_DISPLAY_TOLERANCE_M else None
+    # Below the in memory copy's tolerance, start from full detail (read from disk one row group at a time), otherwise from the in memory copy
+    full_path = TOTALFIRE_DATA_PATH if tolerance < FIRE_DISPLAY_TOLERANCE_M else None
+    fires = fx_geojson_pieces(filtered_data, "EPSG:4326", simplify_deg, max_bytes, full_path=full_path)
+    del filtered_data, results["filtered_gdf"]
+    if fires is None:
+        return jsonify(error=too_large), 413
     watershed_polygon = results["watershed_polygon"]
-    combined_geojson = {
-        "fires": json.loads(display_data.to_json()),
-        "user_point": json.loads(results["user_point"].to_json()) if results["user_point"] is not None else None,
-        "user_buffer": json.loads(results["buffer_geom"].to_json()) if results["buffer_geom"] is not None else None,
-        "watershed_polygon": json.loads(gpd.GeoSeries(
+    extras = {
+        "user_point": results["user_point"].to_json() if results["user_point"] is not None else "null",
+        "user_buffer": results["buffer_geom"].to_json() if results["buffer_geom"] is not None else "null",
+        "watershed_polygon": gpd.GeoSeries(
             [watershed_polygon], crs=gdf_watershed_data.crs,
-        ).to_crs("EPSG:4326").to_json()) if watershed_polygon is not None else None,
+        ).to_crs("EPSG:4326").to_json() if watershed_polygon is not None else "null",
     }
-    size = len(json.dumps(combined_geojson).encode("utf-8"))
-    if size > MAX_SIZE_MB * 1024 * 1024:
-        return jsonify(error=f"Data too large to load ({size / 1024 / 1024:.2f} MB). Narrow your filters or increase display tolerance."), 413
-    return jsonify(combined_geojson)
+    # One JSON object sent as pieces, the fires are already GeoJSON bytes so nothing is parsed or joined again
+    body = [b'{"fires": ', *fires, "".join(f', "{key}": {value}' for key, value in extras.items()).encode("utf-8") + b"}"]
+    if sum(map(len, body)) > max_bytes:
+        return jsonify(error=too_large), 413
+    return Response(body, mimetype="application/json")
+
+
+@app.after_request
+def free_request_memory(response):
+    # Fire queries can build hundreds of MB of geometry and JSON, hand that back to the OS once the response is built
+    if request.endpoint == 'fx_main':
+        release_memory()
+    return response
 
 
 @app.route('/data_status')

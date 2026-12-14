@@ -96,11 +96,11 @@ python app/firecan_main.py
 ## Configuration
 
 ### File Size Cap
-Large map results and geometry exports have a 200 MB response limit. To adjust this, you can change the `MAX_SIZE_MB` variable at the top of the `app/firecan_main.py` file.
+Large map results and geometry exports have a 50 MB response limit (this keeps the app within about 2 GB of RAM, raising it lets bigger queries through but uses much more memory). To adjust this, you can change the `MAX_SIZE_MB` variable at the top of the `app/firecan_main.py` file.
 
 ```python
 # firecan_main.py
-MAX_SIZE_MB = 200 # Change this value as needed
+MAX_SIZE_MB = 50 # Change this value as needed
 ```
 
 ### Download Data from git

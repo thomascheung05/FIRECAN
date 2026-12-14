@@ -108,14 +108,27 @@ let watershedMap = null;
 let watershedLayer = null;
 let watershedLoading = false;
 
-function setPanelOpen(open) {
-  $('filterPanel').hidden = !open;
-  $('filterToggle').setAttribute('aria-expanded', String(open));
-  if (!open && $('filterPanel').contains(document.activeElement)) $('filterToggle').focus();
+// The Explorer and Events sidebars share one slot: opening one closes the other.
+const PANELS = {
+  filter: { panel: 'filterPanel', toggle: 'filterToggle' },
+  events: { panel: 'eventsPanel', toggle: 'eventsToggle' },
+};
+function showPanel(name) { // name = null closes every panel
+  const active = document.activeElement;
+  for (const [key, { panel, toggle }] of Object.entries(PANELS)) {
+    const open = key === name;
+    $(panel).hidden = !open;
+    $(toggle).setAttribute('aria-expanded', String(open));
+    if (!open && $(panel).contains(active)) $(toggle).focus();
+  }
   map.invalidateSize();
 }
-$('filterToggle').addEventListener('click', () => setPanelOpen($('filterPanel').hidden));
-$('collapseFilters').addEventListener('click', () => setPanelOpen(false));
+const anyPanelOpen = () => Object.values(PANELS).some(({ panel }) => !$(panel).hidden);
+for (const [name, { panel, toggle }] of Object.entries(PANELS)) {
+  $(toggle).addEventListener('click', () => showPanel($(panel).hidden ? name : null));
+}
+$('collapseFilters').addEventListener('click', () => showPanel(null));
+$('collapseEvents').addEventListener('click', () => showPanel(null));
 
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
@@ -250,9 +263,9 @@ function applyFireOpacity() {
 }
 $('fireOpacity').addEventListener('input', applyFireOpacity);
 
-function buildFireLayer(fires) {
+function buildFireLayer(fires, style = FIRE_STYLE) {
   const polygons = L.geoJSON(fires, {
-    style: FIRE_STYLE,
+    style,
     onEachFeature: (feature, layer) => layer.bindPopup(popupDetails(feature.properties || {})),
   });
   const dots = L.layerGroup();
@@ -260,7 +273,7 @@ function buildFireLayer(fires) {
   polygons.eachLayer(layer => {
     const bounds = typeof layer.getBounds === 'function' ? layer.getBounds() : null;
     if (!bounds || !bounds.isValid()) return;
-    const dot = L.circleMarker(bounds.getCenter(), { ...FIRE_STYLE, renderer: fireDotRenderer, radius: 4, weight: 1.5, fillOpacity: .9 });
+    const dot = L.circleMarker(bounds.getCenter(), { ...style, renderer: fireDotRenderer, radius: 4, weight: 1.5, fillOpacity: .9 });
     dot.bindPopup(popupDetails(layer.feature.properties || {}));
     entries.push({ bounds, dot });
   });
@@ -316,28 +329,36 @@ async function loadFilteredData(event) {
 }
 $('filterForm').addEventListener('submit', loadFilteredData);
 
+// Checks an uploaded boundary file with the server and returns it with an (unadded) map preview.
+async function readBoundaryFile(file) {
+  if (!/\.(geojson|json)$/i.test(file.name)) throw new Error('Choose a .geojson or .json file.');
+  if (file.size > 10 * 1024 * 1024) throw new Error('Boundary must be 10 MB or smaller.');
+  let document;
+  try { document = JSON.parse(await file.text()); } catch { throw new Error('Could not read the file. Choose valid GeoJSON.'); }
+  const response = await postJSON('/validate_polygon', { polygon_geojson: document });
+  const data = await response.json();
+  const preview = L.geoJSON(data.geometry, { style: { color: '#72d5d9', weight: 2, fillOpacity: .06 }, interactive: false });
+  const bounds = preview.getBounds();
+  if (!bounds.isValid()) throw new Error('Boundary has no displayable geometry.');
+  return { document, preview, bounds };
+}
+function fitBoundary(bounds) {
+  map.fitBounds(bounds, { paddingTopLeft: [anyPanelOpen() ? Math.min(360, map.getSize().x / 2) : 20, 80], paddingBottomRight: [35, 35], maxZoom: 12 });
+}
 $('polygonFile').addEventListener('change', async event => {
   const file = event.target.files[0];
   if (!file || busy) return;
   $('errorMessage').hidden = true;
   setBusy(true, 'Checking boundary…');
   try {
-    if (!/\.(geojson|json)$/i.test(file.name)) throw new Error('Choose a .geojson or .json file.');
-    if (file.size > 10 * 1024 * 1024) throw new Error('Boundary must be 10 MB or smaller.');
-    let document;
-    try { document = JSON.parse(await file.text()); } catch { throw new Error('Could not read the file. Choose valid GeoJSON.'); }
-    const response = await postJSON('/validate_polygon', { polygon_geojson: document });
-    const data = await response.json();
-    const preview = L.geoJSON(data.geometry, { style: { color: '#72d5d9', weight: 2, fillOpacity: .06 }, interactive: false });
-    const bounds = preview.getBounds();
-    if (!bounds.isValid()) throw new Error('Boundary has no displayable geometry.');
+    const { document, preview, bounds } = await readBoundaryFile(file);
     preview.addTo(map);
     if (boundaryLayer) map.removeLayer(boundaryLayer);
     boundaryLayer = preview;
     polygonDocument = document;
     $('polygonStatus').textContent = `${file.name} · ready to filter.`;
     $('removePolygon').hidden = false;
-    map.fitBounds(bounds, { paddingTopLeft: [$('filterPanel').hidden ? 20 : Math.min(360, map.getSize().x / 2), 80], paddingBottomRight: [35, 35], maxZoom: 12 });
+    fitBoundary(bounds);
   } catch (error) {
     showError(error.message + (polygonDocument ? ' Previous boundary kept.' : ''));
   } finally {
@@ -410,7 +431,10 @@ $('downloadButton').addEventListener('click', async () => {
   }
 });
 
-$('watershedExplorerButton').addEventListener('click', async () => {
+// Which field "Use watershed" fills, and which panel to return to.
+let watershedTarget = { input: 'watershedName', panel: 'filter' };
+async function openWatershedExplorer(target) {
+  watershedTarget = target;
   $('watershedDialog').showModal();
   if (watershedLayer) {
     requestAnimationFrame(() => watershedMap.invalidateSize());
@@ -438,10 +462,10 @@ $('watershedExplorerButton').addEventListener('click', async () => {
         button.textContent = 'Use watershed';
         button.type = 'button';
         button.addEventListener('click', () => {
-          $('watershedName').value = name;
+          $(watershedTarget.input).value = name;
           $('watershedDialog').close();
-          setPanelOpen(true);
-          $('watershedName').focus();
+          showPanel(watershedTarget.panel);
+          $(watershedTarget.input).focus();
         });
         content.append(heading, button);
         layer.bindPopup(content);
@@ -455,9 +479,325 @@ $('watershedExplorerButton').addEventListener('click', async () => {
   } finally {
     watershedLoading = false;
   }
-});
+}
+$('watershedExplorerButton').addEventListener('click', () => openWatershedExplorer({ input: 'watershedName', panel: 'filter' }));
+$('eventWatershedButton').addEventListener('click', () => openWatershedExplorer({ input: 'eventWatershedName', panel: 'events' }));
 map.on('click', event => {
+  if (pickingSite) {
+    setSite(event.latlng);
+    setPickingSite(false);
+    return;
+  }
   const content = document.createElement('div');
   content.textContent = `${event.latlng.lat.toFixed(6)}, ${event.latlng.lng.toFixed(6)}`;
   L.popup().setLatLng(event.latlng).setContent(content).openOn(map);
 });
+
+
+// ---- Events panel ----------------------------------------------------------
+
+// Site: typed as "lat, lng" or picked on the map; shown with a marker.
+let siteMarker = null;
+let pickingSite = false;
+function parseLatLng(text) {
+  const match = text.trim().match(/^(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)$/);
+  if (!match) return null;
+  const [lat, lng] = [Number(match[1]), Number(match[2])];
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? L.latLng(lat, lng) : null;
+}
+function placeSiteMarker(latlng) {
+  if (!latlng) {
+    if (siteMarker) map.removeLayer(siteMarker);
+    siteMarker = null;
+    return;
+  }
+  if (siteMarker) siteMarker.setLatLng(latlng);
+  else siteMarker = L.marker(latlng, { icon: L.divIcon({ className: 'site-marker', iconSize: [14, 14] }), interactive: false }).addTo(map);
+}
+function setSite(latlng) {
+  $('eventSiteCoords').value = `${latlng.lat.toFixed(6)}, ${latlng.lng.toFixed(6)}`;
+  $('eventSiteCoords').removeAttribute('aria-invalid');
+  placeSiteMarker(latlng);
+}
+function setPickingSite(active) {
+  pickingSite = active;
+  $('eventPickSite').setAttribute('aria-pressed', String(active));
+  $('eventPickSite').textContent = active ? 'Click the map… (Esc to cancel)' : 'Pick site on map';
+  map.getContainer().classList.toggle('picking-site', active);
+}
+$('eventPickSite').addEventListener('click', () => setPickingSite(!pickingSite));
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && pickingSite) setPickingSite(false); });
+$('eventSiteCoords').addEventListener('change', () => {
+  const text = $('eventSiteCoords').value.trim();
+  const latlng = parseLatLng(text);
+  if (text && !latlng) $('eventSiteCoords').setAttribute('aria-invalid', 'true');
+  else $('eventSiteCoords').removeAttribute('aria-invalid');
+  placeSiteMarker(latlng);
+});
+
+// Filter type: show only the inputs for the chosen filter.
+function selectedEventFilter() { return document.querySelector('input[name="eventFilter"]:checked').value; }
+for (const radio of document.querySelectorAll('input[name="eventFilter"]')) {
+  radio.addEventListener('change', () => {
+    for (const section of document.querySelectorAll('.event-filter')) section.hidden = section.dataset.filter !== selectedEventFilter();
+  });
+}
+
+// Custom polygon for events.
+let eventPolygonDocument = null;
+let eventBoundaryLayer = null;
+$('eventPolygonFile').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  $('eventsError').hidden = true;
+  $('eventPolygonFile').disabled = true;
+  $('eventPolygonStatus').textContent = 'Checking boundary…';
+  try {
+    const { document, preview, bounds } = await readBoundaryFile(file);
+    preview.addTo(map);
+    if (eventBoundaryLayer) map.removeLayer(eventBoundaryLayer);
+    eventBoundaryLayer = preview;
+    eventPolygonDocument = document;
+    $('eventPolygonStatus').textContent = `${file.name} · ready.`;
+    $('eventRemovePolygon').hidden = false;
+    fitBoundary(bounds);
+  } catch (error) {
+    $('eventPolygonStatus').textContent = eventPolygonDocument ? 'Previous boundary kept.' : 'No boundary selected.';
+    showError(error.message, 'eventsError');
+  } finally {
+    $('eventPolygonFile').value = '';
+    $('eventPolygonFile').disabled = false;
+  }
+});
+$('eventRemovePolygon').addEventListener('click', () => {
+  if (eventBoundaryLayer) map.removeLayer(eventBoundaryLayer);
+  eventBoundaryLayer = null;
+  eventPolygonDocument = null;
+  $('eventPolygonStatus').textContent = 'No boundary selected.';
+  $('eventRemovePolygon').hidden = true;
+});
+
+// Fire event rows: a year plus a colour. Each new row gets a colour no other row uses.
+const EVENT_PALETTE = ['#FF5A36', '#3EC5FF', '#FFD23F', '#7CFF6B', '#FF4FD8', '#B28DFF', '#FF9F1C', '#2EF2C2', '#FF6B8B', '#F5F5F5'];
+let eventRowCount = 0;
+function hslToHex(h, s, l) {
+  const f = n => {
+    const k = (n + h / 30) % 12;
+    const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(c * 255).toString(16).padStart(2, '0');
+  };
+  return `#${f(0)}${f(8)}${f(4)}`.toUpperCase();
+}
+function nextEventColor() {
+  const used = new Set(Array.from(document.querySelectorAll('#eventRows .event-swatch'), input => input.value.toUpperCase()));
+  const free = EVENT_PALETTE.find(color => !used.has(color));
+  if (free) return free;
+  // Palette exhausted: step around the hue wheel by the golden angle.
+  for (let i = 0; ; i++) {
+    const color = hslToHex((i * 137.508) % 360, .85, .6);
+    if (!used.has(color)) return color;
+  }
+}
+function normalizeHex(text) {
+  const match = text.trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!match) return null;
+  const hex = match[1].length === 3 ? match[1].replace(/./g, c => c + c) : match[1];
+  return `#${hex.toUpperCase()}`;
+}
+function updateEventRemoveButtons() {
+  const buttons = document.querySelectorAll('#eventRows .event-remove');
+  buttons.forEach(button => { button.hidden = buttons.length === 1; });
+}
+function addEventRow() {
+  const row = $('eventRowTemplate').content.firstElementChild.cloneNode(true);
+  const n = ++eventRowCount;
+  const year = row.querySelector('.event-year');
+  const swatch = row.querySelector('.event-swatch');
+  const hex = row.querySelector('.event-hex');
+  const [yearLabel, colorLabel] = row.querySelectorAll('label');
+  year.id = `eventYear${n}`;
+  hex.id = `eventHex${n}`;
+  yearLabel.htmlFor = year.id;
+  colorLabel.htmlFor = hex.id;
+  const setColor = color => {
+    swatch.value = color.toLowerCase();
+    hex.value = color;
+    hex.removeAttribute('aria-invalid');
+    row.style.setProperty('--event-color', color);
+    recolorEventYear(row.querySelector('.event-year').value.trim(), color);
+  };
+  swatch.addEventListener('input', () => setColor(swatch.value.toUpperCase()));
+  hex.addEventListener('input', () => {
+    const color = normalizeHex(hex.value);
+    if (color) { swatch.value = color.toLowerCase(); row.style.setProperty('--event-color', color); hex.removeAttribute('aria-invalid'); recolorEventYear(year.value.trim(), color); }
+    else hex.setAttribute('aria-invalid', 'true');
+  });
+  // On leaving the field, tidy a valid code or fall back to the last valid colour.
+  hex.addEventListener('blur', () => setColor(normalizeHex(hex.value) || swatch.value.toUpperCase()));
+  row.querySelector('.event-remove').addEventListener('click', () => {
+    row.remove();
+    updateEventRemoveButtons();
+    $('eventRows').querySelector('.event-year')?.focus();
+  });
+  setColor(nextEventColor());
+  $('eventRows').appendChild(row);
+  updateEventRemoveButtons();
+  return row;
+}
+$('addEventRow').addEventListener('click', () => addEventRow().querySelector('.event-year').focus());
+
+// Everything the Events panel holds, ready for the analysis tool.
+function collectEventSettings() {
+  const filterType = selectedEventFilter();
+  const filter = { type: filterType };
+  if (filterType === 'distance') filter.radius_km = $('eventRadius').value.trim();
+  if (filterType === 'watershed') filter.watershed_name = $('eventWatershedName').value.trim();
+  if (filterType === 'polygon') filter.polygon_geojson = eventPolygonDocument;
+  return {
+    site: parseLatLng($('eventSiteCoords').value),
+    filter,
+    events: Array.from(document.querySelectorAll('#eventRows .event-row'), row => ({
+      year: row.querySelector('.event-year').value.trim(),
+      color: row.querySelector('.event-swatch').value.toUpperCase(),
+    })),
+  };
+}
+
+// ---- Events: Filter Map ----------------------------------------------------
+// One /fx_main request per year with the shared site/area filter; each year is drawn in its row's colour.
+const eventStyle = color => ({ color, weight: 1.5, fillColor: color, fillOpacity: .45 });
+let eventResultsLayer = null;
+let eventYearLayers = new Map(); // year -> fire layer from buildFireLayer
+let eventRefreshers = [];
+let eventsBusy = false;
+
+function recolorEventYear(year, color) {
+  const fireLayer = eventYearLayers.get(year);
+  if (!fireLayer) return;
+  fireLayer.polygons.setStyle(eventStyle(color));
+  for (const { dot } of fireLayer.entries) dot.setStyle({ color, fillColor: color });
+  const item = document.querySelector(`#eventsSummary li[data-year="${year}"]`);
+  if (item) item.style.setProperty('--event-color', color);
+}
+function setEventsBusy(active, message = 'Loading fires…') {
+  eventsBusy = active;
+  $('eventsLoading').hidden = !active;
+  $('eventsLoadingText').textContent = message;
+  $('eventsPanel').setAttribute('aria-busy', String(active));
+  for (const id of ['eventsFilterButton', 'eventsReset', 'addEventRow', 'eventPolygonFile']) $(id).disabled = active;
+}
+function clearEventResults() {
+  if (eventResultsLayer) map.removeLayer(eventResultsLayer);
+  eventResultsLayer = null;
+  for (const refresh of eventRefreshers) map.off('zoomend', refresh);
+  eventRefreshers = [];
+  eventYearLayers = new Map();
+  $('eventsSummary').replaceChildren();
+  $('eventsSummary').hidden = true;
+}
+// Builds the area part of the request from the Events settings, or throws a message for the user.
+function eventAreaFilter(settings) {
+  const { filter } = settings;
+  if (filter.type === 'distance') {
+    if (!settings.site) throw new Error('Enter or pick a site location.');
+    if (!filter.radius_km) throw new Error('Enter a distance from the site.');
+    return { distance_coords: `${settings.site.lat}, ${settings.site.lng}`, distance_radius: filter.radius_km };
+  }
+  if (filter.type === 'watershed') {
+    if (!filter.watershed_name) throw new Error('Enter or browse for a watershed.');
+    return { watershed_name: filter.watershed_name };
+  }
+  if (!filter.polygon_geojson) throw new Error('Upload a GeoJSON boundary.');
+  return { polygon_geojson: filter.polygon_geojson };
+}
+$('eventsForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (eventsBusy) return;
+  $('eventsError').hidden = true;
+  let area, events;
+  try {
+    if (!fireDataReady) throw new Error('The fire data is still loading. Try again once it is ready.');
+    const settings = collectEventSettings();
+    area = eventAreaFilter(settings);
+    events = settings.events.filter(({ year }) => year !== '');
+    if (!events.length) throw new Error('Enter at least one fire year.');
+    const years = events.map(({ year }) => year);
+    const repeated = years.find((year, i) => years.indexOf(year) !== i);
+    if (repeated) throw new Error(`${repeated} is listed more than once.`);
+    if (events.some(({ year }) => !/^\d{4}$/.test(year))) throw new Error('Fire years must be four-digit years.');
+  } catch (error) {
+    showError(error.message, 'eventsError');
+    return;
+  }
+  setEventsBusy(true);
+  try {
+    const results = [];
+    let extras = null;
+    for (const [i, { year }] of events.entries()) {
+      $('eventsLoadingText').textContent = `Loading ${year} (${i + 1} of ${events.length})…`;
+      const response = await postJSON('/fx_main', { ...area, min_year: year, max_year: year, provinces: ['ALL'], polygon_tol: $('polygonTol').value.trim() });
+      const data = await response.json();
+      results.push({ year, data });
+      extras ??= data;
+    }
+    // Build everything before removing the previous results so a failure keeps them.
+    const layers = [];
+    const areaLayers = [];
+    const yearLayers = new Map();
+    const summary = [];
+    let total = 0;
+    for (const { year, data } of results) {
+      const color = events.find(e => e.year === year).color;
+      const fireLayer = buildFireLayer(data.fires, eventStyle(color));
+      layers.push(fireLayer.layer);
+      yearLayers.set(year, fireLayer);
+      const count = data.fires.features.length;
+      total += count;
+      const item = document.createElement('li');
+      item.dataset.year = year;
+      item.style.setProperty('--event-color', color);
+      const swatch = document.createElement('span');
+      swatch.className = 'swatch';
+      item.append(swatch, `${year} · ${count.toLocaleString()} ${count === 1 ? 'fire' : 'fires'}`);
+      summary.push(item);
+    }
+    if (extras?.user_buffer) areaLayers.push(L.geoJSON(extras.user_buffer, { style: { color: '#ffd23f', weight: 2, fillOpacity: .06 }, interactive: false }));
+    if (extras?.watershed_polygon) areaLayers.push(L.geoJSON(extras.watershed_polygon, { style: { color: '#a7bbeb', weight: 2, fillOpacity: .07 }, interactive: false }));
+    layers.unshift(...areaLayers);
+    clearEventResults();
+    eventResultsLayer = L.layerGroup(layers).addTo(map);
+    eventYearLayers = yearLayers;
+    for (const fireLayer of yearLayers.values()) {
+      map.on('zoomend', fireLayer.refresh);
+      eventRefreshers.push(fireLayer.refresh);
+    }
+    if (eventBoundaryLayer) eventBoundaryLayer.bringToFront();
+    $('eventsSummary').replaceChildren(...summary);
+    $('eventsSummary').hidden = false;
+    $('eventsFound').textContent = `${total.toLocaleString()} ${total === 1 ? 'fire' : 'fires'} matched.`;
+    const bounds = L.latLngBounds([]);
+    for (const fireLayer of yearLayers.values()) bounds.extend(fireLayer.polygons.getBounds());
+    if (!bounds.isValid()) for (const layer of [...areaLayers, eventBoundaryLayer].filter(Boolean)) bounds.extend(layer.getBounds());
+    if (bounds.isValid()) fitBoundary(bounds);
+    for (const fireLayer of yearLayers.values()) fireLayer.refresh();
+  } catch (error) {
+    showError(error.message, 'eventsError');
+  } finally {
+    setEventsBusy(false);
+  }
+});
+$('eventsReset').addEventListener('click', () => {
+  if (eventsBusy) return;
+  clearEventResults();
+  $('eventsForm').reset();
+  for (const section of document.querySelectorAll('.event-filter')) section.hidden = section.dataset.filter !== 'distance';
+  placeSiteMarker(null);
+  setPickingSite(false);
+  $('eventRemovePolygon').click();
+  $('eventRows').replaceChildren();
+  addEventRow();
+  $('eventsError').hidden = true;
+  $('eventsFound').textContent = 'Add fire years, then filter.';
+});
+
+addEventRow();

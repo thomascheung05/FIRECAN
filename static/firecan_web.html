@@ -17,9 +17,10 @@
   <div id="dataStatus" class="data-status" role="status" aria-live="polite" hidden><span id="dataStatusSpinner" class="spinner" aria-hidden="true"></span><span id="dataStatusText"></span><button id="dataStatusClose" type="button" class="icon-button" aria-label="Dismiss message" hidden>×</button></div>
   <div class="explorer">
     <header class="toolbar">
-      <a class="brand" href="/" aria-label="FIRECAN home"><img class="brand-mark" src="/static/img/fire.png" alt="" aria-hidden="true"> FIRECAN</a>
+      <a class="brand" href="/" aria-label="FIRECAN home"><img class="brand-mark" src="/static/img/fire.png" alt="" aria-hidden="true"></a>
       <nav aria-label="Explorer controls">
-        <button id="filterToggle" type="button" aria-controls="filterPanel" aria-expanded="true">Filters</button>
+        <button id="eventsToggle" type="button" aria-controls="eventsPanel" aria-expanded="false">Events</button>
+        <button id="filterToggle" type="button" aria-controls="filterPanel" aria-expanded="true">Explorer</button>
         <button id="aboutButton" type="button">About</button>
       </nav>
     </header>
@@ -81,7 +82,60 @@
         </footer>
       </form>
     </section>
+    <section id="eventsPanel" class="panel" aria-label="Fire event analysis" hidden>
+      <div class="panel-heading"><div><h1>Fire Event Analysis</h1></div><button id="collapseEvents" class="icon-button" type="button" aria-label="Collapse events">−</button></div>
+      <form id="eventsForm">
+      <div class="filter-fields">
+        <p class="section-label">Applied to all fires</p>
+        <fieldset>
+          <legend>Site</legend>
+          <label for="eventSiteCoords">Latitude, longitude<input id="eventSiteCoords" type="text" placeholder="45.50, -73.57" aria-describedby="eventSiteHelp"></label>
+          <button id="eventPickSite" type="button" class="secondary wide" aria-pressed="false">Pick site on map</button>
+          <p id="eventSiteHelp" class="hint">Type coordinates or pick a point on the map.</p>
+        </fieldset>
+        <fieldset>
+          <legend>Filter fires by</legend>
+          <div class="segmented" role="radiogroup" aria-label="Filter type">
+            <label class="province-choice"><input type="radio" name="eventFilter" value="distance" checked><span>Distance</span></label>
+            <label class="province-choice"><input type="radio" name="eventFilter" value="watershed"><span>Watershed</span></label>
+            <label class="province-choice"><input type="radio" name="eventFilter" value="polygon"><span>Polygon</span></label>
+          </div>
+          <div class="event-filter" data-filter="distance">
+            <label for="eventRadius">Distance from site <span class="unit">km</span><input id="eventRadius" type="number" min="0.001" step="any" placeholder="e.g. 25"></label>
+          </div>
+          <div class="event-filter" data-filter="watershed" hidden>
+            <label for="eventWatershedName">Watershed name<input id="eventWatershedName" type="text" placeholder="e.g. YAMASKA"></label>
+            <button id="eventWatershedButton" type="button" class="secondary wide">Browse watersheds</button>
+          </div>
+          <div class="event-filter" data-filter="polygon" hidden>
+            <label for="eventPolygonFile" class="upload-label">Upload GeoJSON</label>
+            <input id="eventPolygonFile" type="file" accept=".geojson,.json,application/geo+json,application/json" aria-describedby="eventPolygonStatus">
+            <div class="boundary-summary"><p id="eventPolygonStatus" class="hint" role="status">No boundary selected.</p><button id="eventRemovePolygon" type="button" class="text-button" hidden>Remove</button></div>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Fire events</legend>
+          <div id="eventRows" class="event-rows"></div>
+          <button id="addEventRow" type="button" class="secondary wide">+ Add fire year</button>
+        </fieldset>
+      </div>
+      <footer class="panel-footer">
+        <button id="eventsFilterButton" class="primary wide-button" type="submit">Filter Map</button>
+        <div class="status-row"><span id="eventsFound" role="status" aria-live="polite">Add fire years, then filter.</span><button id="eventsReset" type="button" class="text-button">Reset</button></div>
+        <ul id="eventsSummary" class="events-summary" hidden></ul>
+        <p id="eventsLoading" class="loading" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="eventsLoadingText">Loading fires…</span></p>
+        <p id="eventsError" class="error" role="alert" hidden></p>
+      </footer>
+      </form>
+    </section>
   </div>
+  <template id="eventRowTemplate">
+    <div class="event-row">
+      <label>Fire year<input class="event-year" type="number" min="1800" max="2100" step="1" placeholder="2023"></label>
+      <label>Colour<span class="color-field"><input class="event-swatch" type="color" aria-label="Pick colour"><input class="event-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off"></span></label>
+      <button type="button" class="icon-button event-remove" aria-label="Remove fire year">×</button>
+    </div>
+  </template>
   <dialog id="aboutDialog" aria-labelledby="aboutTitle">
     <div class="dialog-heading"><h2 id="aboutTitle">A Record of Canada's Historic Forest Fires</h2><button type="button" class="icon-button" data-close aria-label="Close About">×</button></div>
       <p>FIRECAN explores historical forest fires across Canada.</p>

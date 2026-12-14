@@ -15,6 +15,8 @@ bind = f"{os.environ.get('HOST', '127.0.0.1')}:{os.environ.get('PORT', '5050')}"
 workers = 1
 worker_class = 'gthread'
 threads = 8
+max_requests = 1000             # restart the worker now and then, memory slowly creeps up after big queries (heap fragmentation)
+max_requests_jitter = 50
 timeout = 120                   # large exports read full detail geometry from disk and can take a while
 
 # Load the app (and the watershed data) once in the master before forking, so workers don't all download it on first run
