@@ -21,7 +21,27 @@ The backend is built with Python using Flask and GeoPandas for data processing, 
 *   **Watershed Explorer**: An interactive map tool to find and select Quebec watersheds for filtering.
 *   **Custom Polygon Filtering**: Upload a custom polygon to filter by. 
 
-## Data Sources
+### Examples
+
+![Filtering by province, year and fire size](static/img/screenshots/screenshot1.png)
+*Filtering by province, year and fire size*
+
+![Polygon detail at tolerance = 0](static/img/screenshots/screenshot2.png) ![Polygon detail at tolerance = 1](static/img/screenshots/screenshot3.png)
+*A polygon's detail when tolerance = 0 vs tolerance = 1*
+
+![Filtering by radius around a location](static/img/screenshots/screenshot4.png)
+*Filtering by radius around a location*
+
+![Filtering by watershed](static/img/screenshots/screenshot5.png)
+*Filtering by watershed*
+
+![Filtering by custom GeoJSON](static/img/screenshots/screenshot6.png)
+*Filtering by custom GeoJSON*
+
+<br>
+<br>
+
+# Data Sources
 
 FIRECAN utilizes publicly available data from the following sources:
 
@@ -31,8 +51,7 @@ FIRECAN utilizes publicly available data from the following sources:
 
 <br>
 <br>
-<br>
-<br>
+
 
 # FIRECAN Very In Depth Install Guide
 

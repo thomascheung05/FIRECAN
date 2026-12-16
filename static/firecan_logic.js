@@ -118,21 +118,17 @@ $('filterToggle').addEventListener('click', () => setPanelOpen($('filterPanel').
 $('collapseFilters').addEventListener('click', () => setPanelOpen(false));
 
 for (const dialog of document.querySelectorAll('dialog')) {
-  dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
+  dialog.querySelector('[data-close]')?.addEventListener('click', () => dialog.close());
   dialog.addEventListener('click', event => {
     const rect = dialog.getBoundingClientRect();
     if (event.target === dialog && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) dialog.close();
   });
 }
 $('aboutButton').addEventListener('click', () => {
-  // Size the box to the text plus the "Examples" heading, then reveal the screenshots so they scroll within that size.
-  const dialog = $('aboutDialog'), shots = dialog.querySelectorAll('#aboutScreenshots .shot');
-  dialog.style.height = '';
-  shots.forEach(s => { s.hidden = true; });
-  dialog.showModal();
-  dialog.style.height = `${dialog.offsetHeight}px`;
-  shots.forEach(s => { s.hidden = false; });
-  dialog.scrollTop = 0;
+  $('aboutDialog').showModal();
+});
+$('gitButton').addEventListener('click', () => {
+  window.open("https://github.com/thomascheung05/FIRECAN", "_blank", "noopener,noreferrer");
 });
 $('saveButton').addEventListener('click', () => {
   if (busy) return;
